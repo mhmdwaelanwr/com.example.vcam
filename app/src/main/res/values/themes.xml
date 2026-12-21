@@ -1,6 +1,11 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
-    <style name="Theme.VCAM" parent="android:Theme.DeviceDefault.Light">
+<resources>
+    <style name="Theme.VCAM" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">#10151D</item>
+        <item name="android:colorAccent">#55D6BE</item>
+        <item name="android:statusBarColor">#10151D</item>
+        <item name="android:navigationBarColor">#10151D</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">sans</item>
     </style>
 </resources>
