@@ -58,14 +58,17 @@ public class HookMain implements IXposedHookLoadPackage {
     public static boolean is_someone_playing;
     public static boolean is_hooked;
     public static VideoToFrames hw_decode_obj;
-    public static VideoToFrames c2_hw_decode_obj;
-    public static VideoToFrames c2_hw_decode_obj_1;
+    private VideoToFrames c2_hw_decode_obj;
+    private VideoToFrames c2_hw_decode_obj_1;
     public static SurfaceTexture c1_fake_texture;
     public static Surface c1_fake_surface;
     public static SurfaceHolder ori_holder;
     public static MediaPlayer mplayer1;
     public static Camera mcamera1;
     private final Camera2SurfaceRouting<Surface> camera2Routing = new Camera2SurfaceRouting<>();
+    private final DecodeGuards.ClassRegistry deviceCallbackHooks = new DecodeGuards.ClassRegistry();
+    private final DecodeGuards.ClassRegistry deviceSessionHooks = new DecodeGuards.ClassRegistry();
+    private final DecodeGuards.ClassRegistry sessionCallbackHooks = new DecodeGuards.ClassRegistry();
     public static boolean is_first_hook_build = true;
 
     public static int onemhight;
@@ -74,17 +77,17 @@ public class HookMain implements IXposedHookLoadPackage {
 
     public static String video_path = "/storage/emulated/0/DCIM/Camera1/";
 
-    public static Surface c2_preview_Surfcae;
-    public static Surface c2_preview_Surfcae_1;
-    public static Surface c2_reader_Surfcae;
-    public static Surface c2_reader_Surfcae_1;
-    public static MediaPlayer c2_player;
-    public static MediaPlayer c2_player_1;
-    public static Surface c2_virtual_surface;
-    public static SurfaceTexture c2_virtual_surfaceTexture;
+    private Surface c2_preview_Surfcae;
+    private Surface c2_preview_Surfcae_1;
+    private Surface c2_reader_Surfcae;
+    private Surface c2_reader_Surfcae_1;
+    private volatile MediaPlayer c2_player;
+    private volatile MediaPlayer c2_player_1;
+    private Surface c2_virtual_surface;
+    private SurfaceTexture c2_virtual_surfaceTexture;
     public boolean need_recreate;
-    public static CameraDevice.StateCallback c2_state_cb;
-    public static CaptureRequest.Builder c2_builder;
+    private CameraDevice.StateCallback c2_state_cb;
+    private CaptureRequest.Builder c2_builder;
     public static SessionConfiguration fake_sessionConfiguration;
     public static SessionConfiguration sessionConfiguration;
     public static OutputConfiguration outputConfiguration;
@@ -93,7 +96,7 @@ public class HookMain implements IXposedHookLoadPackage {
     public int c2_ori_width = 1280;
     public int c2_ori_height = 720;
 
-    public static Class c2_state_callback;
+    private Class c2_state_callback;
     public Context toast_content;
 
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) throws Exception {
@@ -740,60 +743,47 @@ public class HookMain implements IXposedHookLoadPackage {
         }
 
 
-        if (c2_preview_Surfcae != null) {
-            if (c2_player == null) {
-                c2_player = new MediaPlayer();
-            } else {
-                c2_player.release();
-                c2_player = new MediaPlayer();
-            }
-            c2_player.setSurface(c2_preview_Surfcae);
-            File sfile = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/" + "no-silent.jpg");
-            if (!sfile.exists()) {
-                c2_player.setVolume(0, 0);
-            }
-            c2_player.setLooping(true);
+        final MediaPlayer previous = c2_player;
+        final MediaPlayer previous2 = c2_player_1;
+        c2_player = null;
+        c2_player_1 = null;
+        ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Preview cleanup: " + error),
+                previous == null ? null : previous::release,
+                previous2 == null ? null : previous2::release);
 
-            try {
-                c2_player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    public void onPrepared(MediaPlayer mp) {
-                        c2_player.start();
-                    }
-                });
-                c2_player.setDataSource(video_path + "virtual.mp4");
-                c2_player.prepare();
-            } catch (Exception e) {
-                XposedBridge.log("【VCAM】[c2player][" + c2_preview_Surfcae.toString() + "]" + e);
-            }
+        c2_player = preparePreview(c2_preview_Surfcae);
+        c2_player_1 = preparePreview(c2_preview_Surfcae_1);
+        XposedBridge.log("【VCAM】Camera2 preview preparation requested");
+    }
+
+    private MediaPlayer preparePreview(Surface surface) {
+        if (surface == null || !surface.isValid()) return null;
+        final MediaPlayer player = new MediaPlayer();
+        try {
+            player.setSurface(surface);
+            File soundControl = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/no-silent.jpg");
+            if (!soundControl.exists()) player.setVolume(0, 0);
+            player.setLooping(true);
+            player.setOnPreparedListener(mp -> {
+                if (mp != c2_player && mp != c2_player_1) return;
+                try {
+                    mp.start();
+                } catch (IllegalStateException error) {
+                    XposedBridge.log("【VCAM】Preview start: " + error);
+                }
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                XposedBridge.log("【VCAM】Preview error: " + what + "/" + extra);
+                return true;
+            });
+            player.setDataSource(video_path + "virtual.mp4");
+            player.prepareAsync();
+            return player;
+        } catch (Exception error) {
+            ResourceCleanup.run(e -> XposedBridge.log("【VCAM】Preview cleanup: " + e), player::release);
+            XposedBridge.log("【VCAM】Preview preparation: " + error);
+            return null;
         }
-
-        if (c2_preview_Surfcae_1 != null) {
-            if (c2_player_1 == null) {
-                c2_player_1 = new MediaPlayer();
-            } else {
-                c2_player_1.release();
-                c2_player_1 = new MediaPlayer();
-            }
-            c2_player_1.setSurface(c2_preview_Surfcae_1);
-            File sfile = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/" + "no-silent.jpg");
-            if (!sfile.exists()) {
-                c2_player_1.setVolume(0, 0);
-            }
-            c2_player_1.setLooping(true);
-
-            try {
-                c2_player_1.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    public void onPrepared(MediaPlayer mp) {
-                        c2_player_1.start();
-                    }
-                });
-                c2_player_1.setDataSource(video_path + "virtual.mp4");
-                c2_player_1.prepare();
-            } catch (Exception e) {
-                XposedBridge.log("【VCAM】[c2player1]" + "[ " + c2_preview_Surfcae_1.toString() + "]" + e);
-            }
-        }
-        XposedBridge.log("【VCAM】Camera2处理过程完全执行");
     }
 
     private Surface create_virtual_surface() {
@@ -837,6 +827,7 @@ public class HookMain implements IXposedHookLoadPackage {
     }
 
     private void process_camera2_init(Class hooked_class) {
+        if (!deviceCallbackHooks.claim(hooked_class)) return;
 
         XposedHelpers.findAndHookMethod(hooked_class, "onOpened", CameraDevice.class, new XC_MethodHook() {
             @Override
@@ -877,6 +868,7 @@ public class HookMain implements IXposedHookLoadPackage {
                     }
                     return;
                 }
+                if (!deviceSessionHooks.claim(param.args[0].getClass())) return;
                 XposedHelpers.findAndHookMethod(param.args[0].getClass(), "createCaptureSession", List.class, CameraCaptureSession.StateCallback.class, Handler.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam paramd) throws Throwable {
@@ -1175,6 +1167,7 @@ public class HookMain implements IXposedHookLoadPackage {
         if (callback_calss == null){
             return;
         }
+        if (!sessionCallbackHooks.claim(callback_calss.getClass())) return;
         XposedHelpers.findAndHookMethod(callback_calss.getClass(), "onConfigureFailed", CameraCaptureSession.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
