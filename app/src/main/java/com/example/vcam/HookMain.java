@@ -841,28 +841,22 @@ public class HookMain implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(hooked_class, "onOpened", CameraDevice.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                final MediaPlayer oldPlayer = c2_player;
+                final MediaPlayer oldPlayer2 = c2_player_1;
+                final VideoToFrames oldDecoder = c2_hw_decode_obj;
+                final VideoToFrames oldDecoder2 = c2_hw_decode_obj_1;
+                c2_player = null;
+                c2_player_1 = null;
+                c2_hw_decode_obj = null;
+                c2_hw_decode_obj_1 = null;
+                // release() does not require the Started state, unlike stop().
+                ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Camera2 cleanup: " + error),
+                        oldPlayer == null ? null : oldPlayer::release,
+                        oldPlayer2 == null ? null : oldPlayer2::release,
+                        oldDecoder == null ? null : oldDecoder::stopDecode,
+                        oldDecoder2 == null ? null : oldDecoder2::stopDecode);
                 need_recreate = true;
                 create_virtual_surface();
-                if (c2_player != null) {
-                    c2_player.stop();
-                    c2_player.reset();
-                    c2_player.release();
-                    c2_player = null;
-                }
-                if (c2_hw_decode_obj_1 != null) {
-                    c2_hw_decode_obj_1.stopDecode();
-                    c2_hw_decode_obj_1 = null;
-                }
-                if (c2_hw_decode_obj != null) {
-                    c2_hw_decode_obj.stopDecode();
-                    c2_hw_decode_obj = null;
-                }
-                if (c2_player_1 != null) {
-                    c2_player_1.stop();
-                    c2_player_1.reset();
-                    c2_player_1.release();
-                    c2_player_1 = null;
-                }
                 c2_preview_Surfcae_1 = null;
                 c2_reader_Surfcae_1 = null;
                 c2_reader_Surfcae = null;
