@@ -19,6 +19,7 @@ import android.hardware.camera2.params.InputConfiguration;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.MediaPlayer;
+import android.media.ImageReader;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -31,6 +32,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 
@@ -63,7 +65,7 @@ public class HookMain implements IXposedHookLoadPackage {
     public static SurfaceHolder ori_holder;
     public static MediaPlayer mplayer1;
     public static Camera mcamera1;
-    public int imageReaderFormat = 0;
+    private final Camera2SurfaceRouting<Surface> camera2Routing = new Camera2SurfaceRouting<>();
     public static boolean is_first_hook_build = true;
 
     public static int onemhight;
@@ -534,8 +536,12 @@ public class HookMain implements IXposedHookLoadPackage {
                 if (control_file.exists()) {
                     return;
                 }
-                String surfaceInfo = param.args[0].toString();
-                if (surfaceInfo.contains("Surface(name=null)")) {
+                Surface target = (Surface) param.args[0];
+                if (camera2Routing.keepNative(target)) {
+                    XposedBridge.log("【VCAM】Camera2 compressed/RAW reader stays native");
+                    return;
+                }
+                if (camera2Routing.isVideoReader(target)) {
                     if (c2_reader_Surfcae == null) {
                         c2_reader_Surfcae = (Surface) param.args[0];
                     } else {
@@ -586,6 +592,7 @@ public class HookMain implements IXposedHookLoadPackage {
                     return;
                 }
                 Surface rm_surf = (Surface) param.args[0];
+                if (camera2Routing.keepNative(rm_surf)) return;
                 if (rm_surf.equals(c2_preview_Surfcae)) {
                     c2_preview_Surfcae = null;
                 }
@@ -658,13 +665,23 @@ public class HookMain implements IXposedHookLoadPackage {
             }
         });*/
 
+        XposedHelpers.findAndHookMethod("android.media.ImageReader", lpparam.classLoader, "getSurface", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.getResult() instanceof Surface) {
+                    ImageReader reader = (ImageReader) param.thisObject;
+                    camera2Routing.register((Surface) param.getResult(), reader.getImageFormat());
+                }
+            }
+        });
+
         XposedHelpers.findAndHookMethod("android.media.ImageReader", lpparam.classLoader, "newInstance", int.class, int.class, int.class, int.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 XposedBridge.log("【VCAM】应用创建了渲染器：宽：" + param.args[0] + " 高：" + param.args[1] + "格式" + param.args[2]);
                 c2_ori_width = (int) param.args[0];
                 c2_ori_height = (int) param.args[1];
-                imageReaderFormat = (int) param.args[2];
+
                 File toast_control = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/" + "no_toast.jpg");
                 need_to_show_toast = !toast_control.exists();
                 if (toast_content != null && need_to_show_toast) {
@@ -698,11 +715,7 @@ public class HookMain implements IXposedHookLoadPackage {
 
             c2_hw_decode_obj = new VideoToFrames();
             try {
-                if (imageReaderFormat == 256) {
-                    c2_hw_decode_obj.setSaveFrames("null", OutputImageFormat.JPEG);
-                } else {
-                    c2_hw_decode_obj.setSaveFrames("null", OutputImageFormat.NV21);
-                }
+                c2_hw_decode_obj.setSaveFrames("null", OutputImageFormat.NV21);
                 c2_hw_decode_obj.set_surfcae(c2_reader_Surfcae);
                 c2_hw_decode_obj.decode(video_path + "virtual.mp4");
             } catch (Throwable throwable) {
@@ -718,11 +731,7 @@ public class HookMain implements IXposedHookLoadPackage {
 
             c2_hw_decode_obj_1 = new VideoToFrames();
             try {
-                if (imageReaderFormat == 256) {
-                    c2_hw_decode_obj_1.setSaveFrames("null", OutputImageFormat.JPEG);
-                } else {
-                    c2_hw_decode_obj_1.setSaveFrames("null", OutputImageFormat.NV21);
-                }
+                c2_hw_decode_obj_1.setSaveFrames("null", OutputImageFormat.NV21);
                 c2_hw_decode_obj_1.set_surfcae(c2_reader_Surfcae_1);
                 c2_hw_decode_obj_1.decode(video_path + "virtual.mp4");
             } catch (Throwable throwable) {
@@ -810,6 +819,23 @@ public class HookMain implements IXposedHookLoadPackage {
         return c2_virtual_surface;
     }
 
+    // Preserve native ImageReader configurations for compressed stills and RAW.
+    // A video decoder must never be connected to a JPEG/BLOB surface.
+    @android.annotation.TargetApi(24)
+    private List<OutputConfiguration> routeCamera2Outputs(List<OutputConfiguration> original) {
+        List<OutputConfiguration> result = new ArrayList<>();
+        boolean addedVirtual = false;
+        for (OutputConfiguration config : original) {
+            if (camera2Routing.keepNative(config.getSurface())) {
+                result.add(config);
+            } else if (!addedVirtual) {
+                result.add(new OutputConfiguration(c2_virtual_surface));
+                addedVirtual = true;
+            }
+        }
+        return result;
+    }
+
     private void process_camera2_init(Class hooked_class) {
 
         XposedHelpers.findAndHookMethod(hooked_class, "onOpened", CameraDevice.class, new XC_MethodHook() {
@@ -862,7 +888,7 @@ public class HookMain implements IXposedHookLoadPackage {
                     protected void beforeHookedMethod(MethodHookParam paramd) throws Throwable {
                         if (paramd.args[0] != null) {
                             XposedBridge.log("【VCAM】createCaptureSession创捷捕获，原始:" + paramd.args[0].toString() + "虚拟：" + c2_virtual_surface.toString());
-                            paramd.args[0] = Arrays.asList(c2_virtual_surface);
+                            paramd.args[0] = camera2Routing.sessionTargets((List<Surface>) paramd.args[0], c2_virtual_surface);
                             if (paramd.args[1] != null) {
                                 process_camera2Session_callback((CameraCaptureSession.StateCallback) paramd.args[1]);
                             }
@@ -905,8 +931,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[0] != null) {
-                                outputConfiguration = new OutputConfiguration(c2_virtual_surface);
-                                param.args[0] = Arrays.asList(outputConfiguration);
+                                param.args[0] = routeCamera2Outputs((List<OutputConfiguration>) param.args[0]);
 
                                 XposedBridge.log("【VCAM】执行了createCaptureSessionByOutputConfigurations-144777");
                                 if (param.args[1] != null) {
@@ -923,7 +948,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[0] != null) {
-                                param.args[0] = Arrays.asList(c2_virtual_surface);
+                                param.args[0] = camera2Routing.sessionTargets((List<Surface>) param.args[0], c2_virtual_surface);
                                 XposedBridge.log("【VCAM】执行了 createConstrainedHighSpeedCaptureSession -5484987");
                                 if (param.args[1] != null) {
                                     process_camera2Session_callback((CameraCaptureSession.StateCallback) param.args[1]);
@@ -939,7 +964,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[1] != null) {
-                                param.args[1] = Arrays.asList(c2_virtual_surface);
+                                param.args[1] = camera2Routing.sessionTargets((List<Surface>) param.args[1], c2_virtual_surface);
                                 XposedBridge.log("【VCAM】执行了 createReprocessableCaptureSession ");
                                 if (param.args[2] != null) {
                                     process_camera2Session_callback((CameraCaptureSession.StateCallback) param.args[2]);
@@ -956,8 +981,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[1] != null) {
-                                outputConfiguration = new OutputConfiguration(c2_virtual_surface);
-                                param.args[0] = Arrays.asList(outputConfiguration);
+                                param.args[1] = routeCamera2Outputs((List<OutputConfiguration>) param.args[1]);
                                 XposedBridge.log("【VCAM】执行了 createReprocessableCaptureSessionByConfigurations");
                                 if (param.args[2] != null) {
                                     process_camera2Session_callback((CameraCaptureSession.StateCallback) param.args[2]);
@@ -975,9 +999,8 @@ public class HookMain implements IXposedHookLoadPackage {
                             if (param.args[0] != null) {
                                 XposedBridge.log("【VCAM】执行了 createCaptureSession -5484987");
                                 sessionConfiguration = (SessionConfiguration) param.args[0];
-                                outputConfiguration = new OutputConfiguration(c2_virtual_surface);
                                 fake_sessionConfiguration = new SessionConfiguration(sessionConfiguration.getSessionType(),
-                                        Arrays.asList(outputConfiguration),
+                                        routeCamera2Outputs(sessionConfiguration.getOutputConfigurations()),
                                         sessionConfiguration.getExecutor(),
                                         sessionConfiguration.getStateCallback());
                                 param.args[0] = fake_sessionConfiguration;
