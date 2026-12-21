@@ -9,11 +9,11 @@ import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.util.Log;
+import android.os.SystemClock;
 import android.view.Surface;
 
 import com.example.vcam.HookMain;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -34,11 +34,10 @@ public class VideoToFrames implements Runnable {
 
     private LinkedBlockingQueue<byte[]> mQueue;
     private OutputImageFormat outputImageFormat;
-    private boolean stopDecode = false;
+    private volatile boolean stopDecode = false;
 
     private String videoFilePath;
-    private Throwable throwable;
-    private Thread childThread;
+    private volatile Thread childThread;
     private Surface play_surf;
 
     private Callback callback;
@@ -71,40 +70,35 @@ public class VideoToFrames implements Runnable {
 
     public void stopDecode() {
         stopDecode = true;
+        Thread worker = childThread;
+        if (worker != null) worker.interrupt();
     }
 
-    public void decode(String videoFilePath) throws Throwable {
+    public synchronized void decode(String videoFilePath) throws Throwable {
+        if (childThread != null || stopDecode) return;
         this.videoFilePath = videoFilePath;
-        if (childThread == null) {
-            childThread = new Thread(this, "decode");
-            childThread.start();
-            if (throwable != null) {
-                throw throwable;
-            }
-        }
+        childThread = new Thread(this, "decode");
+        childThread.start();
     }
 
-    public void run() {
+    @Override public void run() {
         try {
             videoDecode(videoFilePath);
-        } catch (Throwable t) {
-            throwable = t;
+        } catch (Exception error) {
+            XposedBridge.log("【VCAM】Decoder failed: " + error);
         }
     }
 
     @SuppressLint("WrongConstant")
     public void videoDecode(String videoFilePath) throws IOException {
-        XposedBridge.log("【VCAM】【decoder】开始解码");
+        XposedBridge.log("【VCAM】Starting decoder");
         MediaExtractor extractor = null;
         MediaCodec decoder = null;
         try {
-            File videoFile = new File(videoFilePath);
+            if (stopDecode) return;
             extractor = new MediaExtractor();
             extractor.setDataSource(videoFilePath);
-            int trackIndex = selectTrack(extractor);
-            if (trackIndex < 0) {
-                XposedBridge.log("【VCAM】【decoder】No video track found in " + videoFilePath);
-            }
+            int trackIndex = DecodeGuards.requireTrack(selectTrack(extractor));
             extractor.selectTrack(trackIndex);
             MediaFormat mediaFormat = extractor.getTrackFormat(trackIndex);
             String mime = mediaFormat.getString(MediaFormat.KEY_MIME);
@@ -112,30 +106,19 @@ public class VideoToFrames implements Runnable {
             showSupportedColorFormat(decoder.getCodecInfo().getCapabilitiesForType(mime));
             if (isColorFormatSupported(decodeColorFormat, decoder.getCodecInfo().getCapabilitiesForType(mime))) {
                 mediaFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, decodeColorFormat);
-                XposedBridge.log("【VCAM】【decoder】set decode color format to type " + decodeColorFormat);
-            } else {
-                Log.i(TAG, "unable to set decode color format, color format type " + decodeColorFormat + " not supported");
-                XposedBridge.log("【VCAM】【decoder】unable to set decode color format, color format type " + decodeColorFormat + " not supported");
             }
-            decodeFramesToImage(decoder, extractor, mediaFormat);
-            decoder.stop();
             while (!stopDecode) {
-                extractor.seekTo(0, 0);
                 decodeFramesToImage(decoder, extractor, mediaFormat);
+                // Stop once per successful configuration cycle. Release does not require stop().
                 decoder.stop();
+                if (!stopDecode) extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             }
-        }catch (Exception e){
-            XposedBridge.log("【VCAM】[videofile]"+ e.toString());
         } finally {
-            if (decoder != null) {
-                decoder.stop();
-                decoder.release();
-                decoder = null;
-            }
-            if (extractor != null) {
-                extractor.release();
-                extractor = null;
-            }
+            final MediaCodec codecToRelease = decoder;
+            final MediaExtractor extractorToRelease = extractor;
+            ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Decoder cleanup: " + error),
+                    codecToRelease == null ? null : codecToRelease::release,
+                    extractorToRelease == null ? null : extractorToRelease::release);
         }
     }
 
@@ -157,80 +140,80 @@ public class VideoToFrames implements Runnable {
     }
 
     private void decodeFramesToImage(MediaCodec decoder, MediaExtractor extractor, MediaFormat mediaFormat) {
-        boolean is_first = false;
         long startWhen = 0;
+        long firstPtsUs = 0;
+        boolean firstFrame = true;
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         decoder.configure(mediaFormat, play_surf, null, 0);
+        decoder.start();
         boolean sawInputEOS = false;
         boolean sawOutputEOS = false;
-        decoder.start();
-        final int width = mediaFormat.getInteger(MediaFormat.KEY_WIDTH);
-        final int height = mediaFormat.getInteger(MediaFormat.KEY_HEIGHT);
         int outputFrameCount = 0;
         while (!sawOutputEOS && !stopDecode) {
             if (!sawInputEOS) {
                 int inputBufferId = decoder.dequeueInputBuffer(DEFAULT_TIMEOUT_US);
                 if (inputBufferId >= 0) {
                     ByteBuffer inputBuffer = decoder.getInputBuffer(inputBufferId);
+                    if (inputBuffer == null) throw new IllegalStateException("Missing codec input buffer");
+                    inputBuffer.clear();
                     int sampleSize = extractor.readSampleData(inputBuffer, 0);
                     if (sampleSize < 0) {
                         decoder.queueInputBuffer(inputBufferId, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                         sawInputEOS = true;
                     } else {
-                        long presentationTimeUs = extractor.getSampleTime();
-                        decoder.queueInputBuffer(inputBufferId, 0, sampleSize, presentationTimeUs, 0);
+                        decoder.queueInputBuffer(inputBufferId, 0, sampleSize, extractor.getSampleTime(), 0);
                         extractor.advance();
                     }
                 }
             }
-            int outputBufferId = decoder.dequeueOutputBuffer(info, DEFAULT_TIMEOUT_US);
-            if (outputBufferId >= 0) {
-                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                    sawOutputEOS = true;
-                }
-                boolean doRender = (info.size != 0);
-                if (doRender) {
-                    outputFrameCount++;
-                    if (callback != null) {
-                        callback.onDecodeFrame(outputFrameCount);
-                    }
-                    if (!is_first) {
-                        startWhen = System.currentTimeMillis();
-                        is_first = true;
-                    }
-                    if (play_surf == null) {
-                        Image image = decoder.getOutputImage(outputBufferId);
-                        ByteBuffer buffer = image.getPlanes()[0].getBuffer();
-                        byte[] arr = new byte[buffer.remaining()];
-                        buffer.get(arr);
+            final int outputBufferId = decoder.dequeueOutputBuffer(info, DEFAULT_TIMEOUT_US);
+            if (outputBufferId < 0) continue;
+            sawOutputEOS = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+            final boolean hasFrame = info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
+            if (hasFrame && firstFrame) {
+                startWhen = SystemClock.elapsedRealtime();
+                firstPtsUs = info.presentationTimeUs;
+                firstFrame = false;
+            }
+            final int frameNumber = hasFrame ? ++outputFrameCount : outputFrameCount;
+            final long due = startWhen + Math.max(0, (info.presentationTimeUs - firstPtsUs) / 1000);
+            DecodeGuards.withOutput(() -> {
+                if (!hasFrame || stopDecode) return false;
+                if (callback != null) callback.onDecodeFrame(frameNumber);
+                if (play_surf == null) {
+                    Image image = decoder.getOutputImage(outputBufferId);
+                    if (image == null) throw new IllegalStateException("Missing codec output image");
+                    try {
                         if (mQueue != null) {
-                            try {
-                                mQueue.put(arr);
-                            } catch (InterruptedException e) {
-                                XposedBridge.log("【VCAM】" + e.toString());
-                            }
+                            ByteBuffer buffer = image.getPlanes()[0].getBuffer().duplicate();
+                            byte[] arr = new byte[buffer.remaining()];
+                            buffer.get(arr);
+                            mQueue.put(arr);
                         }
                         if (outputImageFormat != null) {
                             HookMain.data_buffer = getDataFromImage(image, COLOR_FormatNV21);
                         }
+                    } catch (InterruptedException interrupted) {
+                        stopDecode = true;
+                        Thread.currentThread().interrupt();
+                        return false;
+                    } finally {
                         image.close();
                     }
-                    long sleepTime = info.presentationTimeUs / 1000 - (System.currentTimeMillis() - startWhen);
-                    if (sleepTime > 0) {
-                        try {
-                            Thread.sleep(sleepTime);
-                        } catch (InterruptedException e) {
-                            XposedBridge.log("【VCAM】" + e.toString());
-                            XposedBridge.log("【VCAM】线程延迟出错");
-                        }
-                    }
-                    decoder.releaseOutputBuffer(outputBufferId, true);
                 }
-            }
+                long sleepTime = due - SystemClock.elapsedRealtime();
+                if (sleepTime > 0 && !stopDecode) {
+                    try {
+                        Thread.sleep(sleepTime);
+                    } catch (InterruptedException interrupted) {
+                        stopDecode = true;
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return play_surf != null && !stopDecode;
+            }, render -> decoder.releaseOutputBuffer(outputBufferId, render));
         }
-        if (callback != null) {
-            callback.onFinishDecode();
-        }
+        if (callback != null && !stopDecode) callback.onFinishDecode();
     }
 
     private static int selectTrack(MediaExtractor extractor) {
@@ -238,7 +221,7 @@ public class VideoToFrames implements Runnable {
         for (int i = 0; i < numTracks; i++) {
             MediaFormat format = extractor.getTrackFormat(i);
             String mime = format.getString(MediaFormat.KEY_MIME);
-            if (mime.startsWith("video/")) {
+            if (mime != null && mime.startsWith("video/")) {
                 if (VERBOSE) {
                     Log.d(TAG, "Extractor selected track " + i + " (" + mime + "): " + format);
                 }
