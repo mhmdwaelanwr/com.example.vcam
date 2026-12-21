@@ -1,0 +1,56 @@
+name: VStream Lab Android build
+on:
+  push:
+    branches: [lab/vstream]
+    paths:
+      - 'lab/**'
+      - 'settings.gradle'
+      - '.github/workflows/vstream-lab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: 'false'
+      - run: sdkmanager "platforms;android-31" "build-tools;30.0.3" "build-tools;31.0.0"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Test and assemble standalone lab
+        run: bash gradlew --no-daemon --stacktrace :lab:testDebugUnitTest :lab:assembleDebug
+      - name: Verify and stage APK
+        run: |
+          set -euo pipefail
+          apk=lab/build/outputs/apk/debug/lab-debug.apk
+          tools="$ANDROID_HOME/build-tools/31.0.0"
+          test -s "$apk"
+          "$tools/apksigner" verify --verbose --print-certs --min-sdk-version 25 "$apk"
+          "$tools/aapt" dump badging "$apk" | tee apk-info.txt
+          grep -F "package: name='com.mhmdwaelanwr.vstreamlab'" apk-info.txt
+          grep -Fx "sdkVersion:'25'" apk-info.txt
+          mkdir -p dist
+          cp "$apk" dist/VStream-Lab-0.1.0-debug.apk
+          cp apk-info.txt dist/
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VStream-Lab-debug
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
