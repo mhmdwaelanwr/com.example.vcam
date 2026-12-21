@@ -58,18 +58,30 @@ public class HookMain implements IXposedHookLoadPackage {
     public static boolean is_someone_playing;
     public static boolean is_hooked;
     public static VideoToFrames hw_decode_obj;
-    private VideoToFrames c2_hw_decode_obj;
-    private VideoToFrames c2_hw_decode_obj_1;
     public static SurfaceTexture c1_fake_texture;
     public static Surface c1_fake_surface;
     public static SurfaceHolder ori_holder;
     public static MediaPlayer mplayer1;
     public static Camera mcamera1;
+    private static final class Camera2State {
+        VideoToFrames c2_hw_decode_obj;
+        VideoToFrames c2_hw_decode_obj_1;
+        Surface c2_preview_Surfcae;
+        Surface c2_preview_Surfcae_1;
+        Surface c2_reader_Surfcae;
+        Surface c2_reader_Surfcae_1;
+        volatile MediaPlayer c2_player;
+        volatile MediaPlayer c2_player_1;
+        Surface c2_virtual_surface;
+        SurfaceTexture c2_virtual_surfaceTexture;
+        boolean need_recreate;
+        CaptureRequest.Builder c2_builder;
+    }
+    private final SessionSlot<Camera2State> cameraSessions = new SessionSlot<>(new Camera2State());
     private final Camera2SurfaceRouting<Surface> camera2Routing = new Camera2SurfaceRouting<>();
     private final DecodeGuards.ClassRegistry deviceCallbackHooks = new DecodeGuards.ClassRegistry();
     private final DecodeGuards.ClassRegistry deviceSessionHooks = new DecodeGuards.ClassRegistry();
     private final DecodeGuards.ClassRegistry sessionCallbackHooks = new DecodeGuards.ClassRegistry();
-    public static boolean is_first_hook_build = true;
 
     public static int onemhight;
     public static int onemwidth;
@@ -77,20 +89,7 @@ public class HookMain implements IXposedHookLoadPackage {
 
     public static String video_path = "/storage/emulated/0/DCIM/Camera1/";
 
-    private Surface c2_preview_Surfcae;
-    private Surface c2_preview_Surfcae_1;
-    private Surface c2_reader_Surfcae;
-    private Surface c2_reader_Surfcae_1;
-    private volatile MediaPlayer c2_player;
-    private volatile MediaPlayer c2_player_1;
-    private Surface c2_virtual_surface;
-    private SurfaceTexture c2_virtual_surfaceTexture;
-    public boolean need_recreate;
     private CameraDevice.StateCallback c2_state_cb;
-    private CaptureRequest.Builder c2_builder;
-    public static SessionConfiguration fake_sessionConfiguration;
-    public static SessionConfiguration sessionConfiguration;
-    public static OutputConfiguration outputConfiguration;
     public boolean need_to_show_toast = true;
 
     public int c2_ori_width = 1280;
@@ -179,7 +178,6 @@ public class HookMain implements IXposedHookLoadPackage {
                     return;
                 }
                 XposedBridge.log("【VCAM】1位参数初始化相机，类：" + c2_state_callback.toString());
-                is_first_hook_build = true;
                 process_camera2_init(c2_state_callback);
             }
         });
@@ -215,7 +213,6 @@ public class HookMain implements IXposedHookLoadPackage {
                     }
                     c2_state_callback = param.args[2].getClass();
                     XposedBridge.log("【VCAM】2位参数初始化相机，类：" + c2_state_callback.toString());
-                    is_first_hook_build = true;
                     process_camera2_init(c2_state_callback);
                 }
             });
@@ -532,7 +529,7 @@ public class HookMain implements IXposedHookLoadPackage {
                     }
                     return;
                 }
-                if (param.args[0].equals(c2_virtual_surface)) {
+                if (param.args[0].equals(cameraSessions.current().c2_virtual_surface)) {
                     return;
                 }
                 File control_file = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/" + "disable.jpg");
@@ -545,24 +542,24 @@ public class HookMain implements IXposedHookLoadPackage {
                     return;
                 }
                 if (camera2Routing.isVideoReader(target)) {
-                    if (c2_reader_Surfcae == null) {
-                        c2_reader_Surfcae = (Surface) param.args[0];
+                    if (cameraSessions.current().c2_reader_Surfcae == null) {
+                        cameraSessions.current().c2_reader_Surfcae = (Surface) param.args[0];
                     } else {
-                        if ((!c2_reader_Surfcae.equals(param.args[0])) && c2_reader_Surfcae_1 == null) {
-                            c2_reader_Surfcae_1 = (Surface) param.args[0];
+                        if ((!cameraSessions.current().c2_reader_Surfcae.equals(param.args[0])) && cameraSessions.current().c2_reader_Surfcae_1 == null) {
+                            cameraSessions.current().c2_reader_Surfcae_1 = (Surface) param.args[0];
                         }
                     }
                 } else {
-                    if (c2_preview_Surfcae == null) {
-                        c2_preview_Surfcae = (Surface) param.args[0];
+                    if (cameraSessions.current().c2_preview_Surfcae == null) {
+                        cameraSessions.current().c2_preview_Surfcae = (Surface) param.args[0];
                     } else {
-                        if ((!c2_preview_Surfcae.equals(param.args[0])) && c2_preview_Surfcae_1 == null) {
-                            c2_preview_Surfcae_1 = (Surface) param.args[0];
+                        if ((!cameraSessions.current().c2_preview_Surfcae.equals(param.args[0])) && cameraSessions.current().c2_preview_Surfcae_1 == null) {
+                            cameraSessions.current().c2_preview_Surfcae_1 = (Surface) param.args[0];
                         }
                     }
                 }
                 XposedBridge.log("【VCAM】添加目标：" + param.args[0].toString());
-                param.args[0] = c2_virtual_surface;
+                param.args[0] = cameraSessions.current().c2_virtual_surface;
 
             }
         });
@@ -596,17 +593,17 @@ public class HookMain implements IXposedHookLoadPackage {
                 }
                 Surface rm_surf = (Surface) param.args[0];
                 if (camera2Routing.keepNative(rm_surf)) return;
-                if (rm_surf.equals(c2_preview_Surfcae)) {
-                    c2_preview_Surfcae = null;
+                if (rm_surf.equals(cameraSessions.current().c2_preview_Surfcae)) {
+                    cameraSessions.current().c2_preview_Surfcae = null;
                 }
-                if (rm_surf.equals(c2_preview_Surfcae_1)) {
-                    c2_preview_Surfcae_1 = null;
+                if (rm_surf.equals(cameraSessions.current().c2_preview_Surfcae_1)) {
+                    cameraSessions.current().c2_preview_Surfcae_1 = null;
                 }
-                if (rm_surf.equals(c2_reader_Surfcae_1)) {
-                    c2_reader_Surfcae_1 = null;
+                if (rm_surf.equals(cameraSessions.current().c2_reader_Surfcae_1)) {
+                    cameraSessions.current().c2_reader_Surfcae_1 = null;
                 }
-                if (rm_surf.equals(c2_reader_Surfcae)) {
-                    c2_reader_Surfcae = null;
+                if (rm_surf.equals(cameraSessions.current().c2_reader_Surfcae)) {
+                    cameraSessions.current().c2_reader_Surfcae = null;
                 }
 
                 XposedBridge.log("【VCAM】移除目标：" + param.args[0].toString());
@@ -619,10 +616,10 @@ public class HookMain implements IXposedHookLoadPackage {
                 if (param.thisObject == null) {
                     return;
                 }
-                if (param.thisObject.equals(c2_builder)) {
+                if (param.thisObject.equals(cameraSessions.current().c2_builder)) {
                     return;
                 }
-                c2_builder = (CaptureRequest.Builder) param.thisObject;
+                cameraSessions.current().c2_builder = (CaptureRequest.Builder) param.thisObject;
                 File file = new File(video_path + "virtual.mp4");
                 File toast_control = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/" + "no_toast.jpg");
                 need_to_show_toast = !toast_control.exists();
@@ -708,66 +705,78 @@ public class HookMain implements IXposedHookLoadPackage {
                 });
     }
 
-    private void process_camera2_play() {
+    private void releaseCameraState(Camera2State state) {
+        if (state == null) return;
+        ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Camera generation cleanup: " + error),
+                state.c2_player == null ? null : state.c2_player::release,
+                state.c2_player_1 == null ? null : state.c2_player_1::release,
+                state.c2_hw_decode_obj == null ? null : state.c2_hw_decode_obj::stopDecode,
+                state.c2_hw_decode_obj_1 == null ? null : state.c2_hw_decode_obj_1::stopDecode,
+                state.c2_virtual_surface == null ? null : state.c2_virtual_surface::release,
+                state.c2_virtual_surfaceTexture == null ? null : state.c2_virtual_surfaceTexture::release);
+    }
 
-        if (c2_reader_Surfcae != null) {
-            if (c2_hw_decode_obj != null) {
-                c2_hw_decode_obj.stopDecode();
-                c2_hw_decode_obj = null;
+    private synchronized void process_camera2_play() {
+        final Camera2State state = cameraSessions.current();
+
+        if (state.c2_reader_Surfcae != null) {
+            if (state.c2_hw_decode_obj != null) {
+                state.c2_hw_decode_obj.stopDecode();
+                state.c2_hw_decode_obj = null;
             }
 
-            c2_hw_decode_obj = new VideoToFrames();
+            state.c2_hw_decode_obj = new VideoToFrames();
             try {
-                c2_hw_decode_obj.setSaveFrames("null", OutputImageFormat.NV21);
-                c2_hw_decode_obj.set_surfcae(c2_reader_Surfcae);
-                c2_hw_decode_obj.decode(video_path + "virtual.mp4");
+                state.c2_hw_decode_obj.setSaveFrames("null", OutputImageFormat.NV21);
+                state.c2_hw_decode_obj.set_surfcae(state.c2_reader_Surfcae);
+                state.c2_hw_decode_obj.decode(video_path + "virtual.mp4");
             } catch (Throwable throwable) {
                 XposedBridge.log("【VCAM】" + throwable);
             }
         }
 
-        if (c2_reader_Surfcae_1 != null) {
-            if (c2_hw_decode_obj_1 != null) {
-                c2_hw_decode_obj_1.stopDecode();
-                c2_hw_decode_obj_1 = null;
+        if (state.c2_reader_Surfcae_1 != null) {
+            if (state.c2_hw_decode_obj_1 != null) {
+                state.c2_hw_decode_obj_1.stopDecode();
+                state.c2_hw_decode_obj_1 = null;
             }
 
-            c2_hw_decode_obj_1 = new VideoToFrames();
+            state.c2_hw_decode_obj_1 = new VideoToFrames();
             try {
-                c2_hw_decode_obj_1.setSaveFrames("null", OutputImageFormat.NV21);
-                c2_hw_decode_obj_1.set_surfcae(c2_reader_Surfcae_1);
-                c2_hw_decode_obj_1.decode(video_path + "virtual.mp4");
+                state.c2_hw_decode_obj_1.setSaveFrames("null", OutputImageFormat.NV21);
+                state.c2_hw_decode_obj_1.set_surfcae(state.c2_reader_Surfcae_1);
+                state.c2_hw_decode_obj_1.decode(video_path + "virtual.mp4");
             } catch (Throwable throwable) {
                 XposedBridge.log("【VCAM】" + throwable);
             }
         }
 
 
-        final MediaPlayer previous = c2_player;
-        final MediaPlayer previous2 = c2_player_1;
-        c2_player = null;
-        c2_player_1 = null;
+        final MediaPlayer previous = state.c2_player;
+        final MediaPlayer previous2 = state.c2_player_1;
+        state.c2_player = null;
+        state.c2_player_1 = null;
         ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Preview cleanup: " + error),
                 previous == null ? null : previous::release,
                 previous2 == null ? null : previous2::release);
 
-        preparePreview(c2_preview_Surfcae, false);
-        preparePreview(c2_preview_Surfcae_1, true);
+        preparePreview(state, state.c2_preview_Surfcae, false);
+        preparePreview(state, state.c2_preview_Surfcae_1, true);
         XposedBridge.log("【VCAM】Camera2 preview preparation requested");
     }
 
-    private void preparePreview(Surface surface, boolean secondary) {
+    private void preparePreview(Camera2State state, Surface surface, boolean secondary) {
         if (surface == null || !surface.isValid()) return;
         final MediaPlayer player = new MediaPlayer();
-        if (secondary) c2_player_1 = player;
-        else c2_player = player;
+        if (secondary) state.c2_player_1 = player;
+        else state.c2_player = player;
         try {
             player.setSurface(surface);
             File soundControl = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/no-silent.jpg");
             if (!soundControl.exists()) player.setVolume(0, 0);
             player.setLooping(true);
             player.setOnPreparedListener(mp -> {
-                if (mp != c2_player && mp != c2_player_1) return;
+                if (!cameraSessions.owns(state) || (mp != state.c2_player && mp != state.c2_player_1)) return;
                 try {
                     mp.start();
                 } catch (IllegalStateException error) {
@@ -782,33 +791,34 @@ public class HookMain implements IXposedHookLoadPackage {
             player.prepareAsync();
         } catch (Exception error) {
             ResourceCleanup.run(e -> XposedBridge.log("【VCAM】Preview cleanup: " + e), player::release);
-            if (c2_player == player) c2_player = null;
-            if (c2_player_1 == player) c2_player_1 = null;
+            if (state.c2_player == player) state.c2_player = null;
+            if (state.c2_player_1 == player) state.c2_player_1 = null;
             XposedBridge.log("【VCAM】Preview preparation: " + error);
         }
     }
 
-    private Surface create_virtual_surface() {
-        if (need_recreate) {
-            if (c2_virtual_surfaceTexture != null) {
-                c2_virtual_surfaceTexture.release();
-                c2_virtual_surfaceTexture = null;
+    private synchronized Surface create_virtual_surface() {
+        final Camera2State state = cameraSessions.current();
+        if (state.need_recreate) {
+            if (state.c2_virtual_surfaceTexture != null) {
+                state.c2_virtual_surfaceTexture.release();
+                state.c2_virtual_surfaceTexture = null;
             }
-            if (c2_virtual_surface != null) {
-                c2_virtual_surface.release();
-                c2_virtual_surface = null;
+            if (state.c2_virtual_surface != null) {
+                state.c2_virtual_surface.release();
+                state.c2_virtual_surface = null;
             }
-            c2_virtual_surfaceTexture = new SurfaceTexture(15);
-            c2_virtual_surface = new Surface(c2_virtual_surfaceTexture);
-            need_recreate = false;
+            state.c2_virtual_surfaceTexture = new SurfaceTexture(15);
+            state.c2_virtual_surface = new Surface(state.c2_virtual_surfaceTexture);
+            state.need_recreate = false;
         } else {
-            if (c2_virtual_surface == null) {
-                need_recreate = true;
-                c2_virtual_surface = create_virtual_surface();
+            if (state.c2_virtual_surface == null) {
+                state.need_recreate = true;
+                state.c2_virtual_surface = create_virtual_surface();
             }
         }
-        XposedBridge.log("【VCAM】【重建垃圾场】" + c2_virtual_surface.toString());
-        return c2_virtual_surface;
+        XposedBridge.log("【VCAM】【重建垃圾场】" + state.c2_virtual_surface.toString());
+        return state.c2_virtual_surface;
     }
 
     // Preserve native ImageReader configurations for compressed stills and RAW.
@@ -821,7 +831,7 @@ public class HookMain implements IXposedHookLoadPackage {
             if (camera2Routing.keepNative(config.getSurface())) {
                 result.add(config);
             } else if (!addedVirtual) {
-                result.add(new OutputConfiguration(c2_virtual_surface));
+                result.add(new OutputConfiguration(cameraSessions.current().c2_virtual_surface));
                 addedVirtual = true;
             }
         }
@@ -834,27 +844,12 @@ public class HookMain implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(hooked_class, "onOpened", CameraDevice.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                final MediaPlayer oldPlayer = c2_player;
-                final MediaPlayer oldPlayer2 = c2_player_1;
-                final VideoToFrames oldDecoder = c2_hw_decode_obj;
-                final VideoToFrames oldDecoder2 = c2_hw_decode_obj_1;
-                c2_player = null;
-                c2_player_1 = null;
-                c2_hw_decode_obj = null;
-                c2_hw_decode_obj_1 = null;
-                // release() does not require the Started state, unlike stop().
-                ResourceCleanup.run(error -> XposedBridge.log("【VCAM】Camera2 cleanup: " + error),
-                        oldPlayer == null ? null : oldPlayer::release,
-                        oldPlayer2 == null ? null : oldPlayer2::release,
-                        oldDecoder == null ? null : oldDecoder::stopDecode,
-                        oldDecoder2 == null ? null : oldDecoder2::stopDecode);
-                need_recreate = true;
-                create_virtual_surface();
-                c2_preview_Surfcae_1 = null;
-                c2_reader_Surfcae_1 = null;
-                c2_reader_Surfcae = null;
-                c2_preview_Surfcae = null;
-                is_first_hook_build = true;
+                synchronized (HookMain.this) {
+                    Camera2State previous = cameraSessions.replace(new Camera2State());
+                    releaseCameraState(previous);
+                    cameraSessions.current().need_recreate = true;
+                    create_virtual_surface();
+                }
                 XposedBridge.log("【VCAM】打开相机C2");
 
                 File file = new File(video_path + "virtual.mp4");
@@ -875,8 +870,8 @@ public class HookMain implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam paramd) throws Throwable {
                         if (paramd.args[0] != null) {
-                            XposedBridge.log("【VCAM】createCaptureSession创捷捕获，原始:" + paramd.args[0].toString() + "虚拟：" + c2_virtual_surface.toString());
-                            paramd.args[0] = camera2Routing.sessionTargets((List<Surface>) paramd.args[0], c2_virtual_surface);
+                            XposedBridge.log("【VCAM】createCaptureSession创捷捕获，原始:" + paramd.args[0].toString() + "虚拟：" + cameraSessions.current().c2_virtual_surface.toString());
+                            paramd.args[0] = camera2Routing.sessionTargets((List<Surface>) paramd.args[0], cameraSessions.current().c2_virtual_surface);
                             if (paramd.args[1] != null) {
                                 process_camera2Session_callback((CameraCaptureSession.StateCallback) paramd.args[1]);
                             }
@@ -888,28 +883,27 @@ public class HookMain implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam paramd) throws Throwable {
                         XposedBridge.log("C2终止预览");
-                        if (c2_hw_decode_obj != null) {
-                            c2_hw_decode_obj.stopDecode();
-                            c2_hw_decode_obj = null;
+                        if (cameraSessions.current().c2_hw_decode_obj != null) {
+                            cameraSessions.current().c2_hw_decode_obj.stopDecode();
+                            cameraSessions.current().c2_hw_decode_obj = null;
                         }
-                        if (c2_hw_decode_obj_1 != null) {
-                            c2_hw_decode_obj_1.stopDecode();
-                            c2_hw_decode_obj_1 = null;
+                        if (cameraSessions.current().c2_hw_decode_obj_1 != null) {
+                            cameraSessions.current().c2_hw_decode_obj_1.stopDecode();
+                            cameraSessions.current().c2_hw_decode_obj_1 = null;
                         }
-                        if (c2_player != null) {
-                            c2_player.release();
-                            c2_player = null;
+                        if (cameraSessions.current().c2_player != null) {
+                            cameraSessions.current().c2_player.release();
+                            cameraSessions.current().c2_player = null;
                         }
-                        if (c2_player_1 != null){
-                            c2_player_1.release();
-                            c2_player_1 = null;
+                        if (cameraSessions.current().c2_player_1 != null){
+                            cameraSessions.current().c2_player_1.release();
+                            cameraSessions.current().c2_player_1 = null;
                         }
-                        c2_preview_Surfcae_1 = null;
-                        c2_reader_Surfcae_1 = null;
-                        c2_reader_Surfcae = null;
-                        c2_preview_Surfcae = null;
-                        need_recreate = true;
-                        is_first_hook_build= true;
+                        cameraSessions.current().c2_preview_Surfcae_1 = null;
+                        cameraSessions.current().c2_reader_Surfcae_1 = null;
+                        cameraSessions.current().c2_reader_Surfcae = null;
+                        cameraSessions.current().c2_preview_Surfcae = null;
+                        cameraSessions.current().need_recreate = true;
                     }
                 });*/
 
@@ -936,7 +930,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[0] != null) {
-                                param.args[0] = camera2Routing.sessionTargets((List<Surface>) param.args[0], c2_virtual_surface);
+                                param.args[0] = camera2Routing.sessionTargets((List<Surface>) param.args[0], cameraSessions.current().c2_virtual_surface);
                                 XposedBridge.log("【VCAM】执行了 createConstrainedHighSpeedCaptureSession -5484987");
                                 if (param.args[1] != null) {
                                     process_camera2Session_callback((CameraCaptureSession.StateCallback) param.args[1]);
@@ -952,7 +946,7 @@ public class HookMain implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                             super.beforeHookedMethod(param);
                             if (param.args[1] != null) {
-                                param.args[1] = camera2Routing.sessionTargets((List<Surface>) param.args[1], c2_virtual_surface);
+                                param.args[1] = camera2Routing.sessionTargets((List<Surface>) param.args[1], cameraSessions.current().c2_virtual_surface);
                                 XposedBridge.log("【VCAM】执行了 createReprocessableCaptureSession ");
                                 if (param.args[2] != null) {
                                     process_camera2Session_callback((CameraCaptureSession.StateCallback) param.args[2]);
@@ -986,8 +980,8 @@ public class HookMain implements IXposedHookLoadPackage {
                             super.beforeHookedMethod(param);
                             if (param.args[0] != null) {
                                 XposedBridge.log("【VCAM】执行了 createCaptureSession -5484987");
-                                sessionConfiguration = (SessionConfiguration) param.args[0];
-                                fake_sessionConfiguration = new SessionConfiguration(sessionConfiguration.getSessionType(),
+                                SessionConfiguration sessionConfiguration = (SessionConfiguration) param.args[0];
+                                SessionConfiguration fake_sessionConfiguration = new SessionConfiguration(sessionConfiguration.getSessionType(),
                                         routeCamera2Outputs(sessionConfiguration.getOutputConfigurations()),
                                         sessionConfiguration.getExecutor(),
                                         sessionConfiguration.getStateCallback());
