@@ -13,8 +13,10 @@ while depth:
     depth += (source[end] == '{') - (source[end] == '}')
     end += 1
 method = source[start:end]
-fixture = '''import java.util.*;
+fixture = '''package com.example.vcam;
+import java.util.*;
 public class CallbackRegression {
+    private final DecodeGuards.ClassRegistry sessionCallbackHooks = new DecodeGuards.ClassRegistry();
     static class CameraCaptureSession {
         static abstract class StateCallback {
             public abstract void onConfigured(CameraCaptureSession session);
@@ -56,11 +58,13 @@ public class CallbackRegression {
         check(Arrays.asList("onConfigureFailed", "onConfigured"));
         sut.process_camera2Session_callback(new DeclaredClose());
         check(Arrays.asList("onConfigureFailed", "onConfigured", "onClosed"));
-        System.out.println("PASS: null, inherited onClosed, declared onClosed");
+        sut.process_camera2Session_callback(new DeclaredClose());
+        check(Collections.emptyList());
+        System.out.println("PASS: null, inherited onClosed, declared onClosed, duplicate callback");
     }
 ''' + method + '\n}\n'
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'CallbackRegression.java'
     path.write_text(fixture, encoding='utf-8')
-    subprocess.run(['javac', '-encoding', 'UTF-8', str(path)], check=True)
-    subprocess.run(['java', '-cp', tmp, 'CallbackRegression'], check=True)
+    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', tmp, str(path), str(root / 'app/src/main/java/com/example/vcam/DecodeGuards.java')], check=True)
+    subprocess.run(['java', '-cp', tmp, 'com.example.vcam.CallbackRegression'], check=True)
