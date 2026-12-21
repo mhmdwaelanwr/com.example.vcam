@@ -12,3 +12,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "VCAM"
 include ':app'
+include ':lab'
