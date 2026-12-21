@@ -751,14 +751,16 @@ public class HookMain implements IXposedHookLoadPackage {
                 previous == null ? null : previous::release,
                 previous2 == null ? null : previous2::release);
 
-        c2_player = preparePreview(c2_preview_Surfcae);
-        c2_player_1 = preparePreview(c2_preview_Surfcae_1);
+        preparePreview(c2_preview_Surfcae, false);
+        preparePreview(c2_preview_Surfcae_1, true);
         XposedBridge.log("【VCAM】Camera2 preview preparation requested");
     }
 
-    private MediaPlayer preparePreview(Surface surface) {
-        if (surface == null || !surface.isValid()) return null;
+    private void preparePreview(Surface surface, boolean secondary) {
+        if (surface == null || !surface.isValid()) return;
         final MediaPlayer player = new MediaPlayer();
+        if (secondary) c2_player_1 = player;
+        else c2_player = player;
         try {
             player.setSurface(surface);
             File soundControl = new File(Environment.getExternalStorageDirectory().getPath() + "/DCIM/Camera1/no-silent.jpg");
@@ -778,11 +780,11 @@ public class HookMain implements IXposedHookLoadPackage {
             });
             player.setDataSource(video_path + "virtual.mp4");
             player.prepareAsync();
-            return player;
         } catch (Exception error) {
             ResourceCleanup.run(e -> XposedBridge.log("【VCAM】Preview cleanup: " + e), player::release);
+            if (c2_player == player) c2_player = null;
+            if (c2_player_1 == player) c2_player_1 = null;
             XposedBridge.log("【VCAM】Preview preparation: " + error);
-            return null;
         }
     }
 
