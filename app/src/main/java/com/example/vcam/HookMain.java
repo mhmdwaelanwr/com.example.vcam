@@ -1173,12 +1173,17 @@ public class HookMain implements IXposedHookLoadPackage {
             }
         });
 
-        XposedHelpers.findAndHookMethod( callback_calss.getClass(), "onClosed", CameraCaptureSession.class, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                XposedBridge.log("【VCAM】onClosed ："+ param.args[0].toString());
-            }
-        });
+        // onClosed is optional and may be inherited rather than overridden.
+        try {
+            XposedHelpers.findAndHookMethod(callback_calss.getClass(), "onClosed", CameraCaptureSession.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                    XposedBridge.log("【VCAM】onClosed ：" + param.args[0].toString());
+                }
+            });
+        } catch (NoSuchMethodError missingCallback) {
+            XposedBridge.log("【VCAM】Optional onClosed callback not declared; skipping logging hook.");
+        }
     }
 
 
